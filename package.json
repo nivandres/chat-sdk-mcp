@@ -1,6 +1,6 @@
 {
   "name": "chat-sdk-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP server for Chat SDK: let agents read and act on every chat adapter over stdio or Streamable HTTP",
   "author": "nivandres",
   "license": "MIT",
@@ -53,13 +53,13 @@
   },
   "peerDependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
-    "chat": "^4.44.0"
+    "chat": "^4.44.0",
+    "zod": "^4.2.0"
   },
   "dependencies": {
-    "@chat-adapter/catalog": "^4.45.0",
+    "@chat-adapter/catalog": "^4.44.0",
     "@chat-adapter/state-memory": "^4.45.0",
-    "@modelcontextprotocol/node": "^2.1.2",
-    "zod": "^4.2.0"
+    "@modelcontextprotocol/node": "^2.1.2"
   },
   "devDependencies": {
     "@chat-adapter/tests": "^4.45.0",
@@ -72,7 +72,8 @@
     "prettier": "^3.10.1",
     "tsup": "^9.0.0",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "zod": "^4.2.0"
   },
   "publishConfig": {
     "access": "public"

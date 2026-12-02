@@ -5,10 +5,9 @@
     "": {
       "name": "chat-mcp",
       "dependencies": {
-        "@chat-adapter/catalog": "^4.45.0",
+        "@chat-adapter/catalog": "^4.44.0",
         "@chat-adapter/state-memory": "^4.45.0",
         "@modelcontextprotocol/node": "^2.1.2",
-        "zod": "^4.2.0",
       },
       "devDependencies": {
         "@chat-adapter/tests": "^4.45.0",
@@ -22,10 +21,12 @@
         "tsup": "^9.0.0",
         "typescript": "^5.9.3",
         "vitest": "^5.1.2",
+        "zod": "^4.2.0",
       },
       "peerDependencies": {
         "@modelcontextprotocol/server": "^2.4.0",
         "chat": "^4.44.0",
+        "zod": "^4.2.0",
       },
     },
   },

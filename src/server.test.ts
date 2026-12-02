@@ -3,14 +3,17 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { type Adapter, Chat } from "chat";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   type BotSource,
   type ChatMcpOptions,
+  type ChatMcpToolCall,
   createChatMcpHandler,
   createChatMcpServer,
+  registerChatTools,
 } from "./index";
 
 type Options = Partial<
@@ -25,10 +28,12 @@ function chatWith(adapter: Adapter) {
   });
 }
 
-async function connectTo(options: ChatMcpOptions) {
+async function connectTo(options: ChatMcpOptions | McpServer) {
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
-  await createChatMcpServer(options).connect(serverTransport);
+  await (
+    options instanceof McpServer ? options : createChatMcpServer(options)
+  ).connect(serverTransport);
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(clientTransport);
   return client;
@@ -60,6 +65,21 @@ async function call(
     data: result.structuredContent as Record<string, any>,
     content: result.content,
   };
+}
+
+/** Registers the tools through a host's own collector, as an in-app tool catalog does. */
+function collect(options: ChatMcpOptions) {
+  const callbacks = new Map<string, (input: object) => Promise<unknown>>();
+  registerChatTools(
+    {
+      registerTool: (name: string, _config: never, run: never) => {
+        callbacks.set(name, run);
+        return {};
+      },
+    } as never,
+    options,
+  );
+  return callbacks;
 }
 
 const sent = (threadId: string) => ({ id: "m1", threadId, raw: {} });
@@ -321,9 +341,134 @@ describe("createChatMcpServer", () => {
     expect(slack.tools).not.toContain("list_threads");
     expect(slack.tools).not.toContain("get_user");
   });
+
+  it("lists only the tools still registered and enabled, by their current names", async () => {
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    const tools = registerChatTools(server, {
+      chat: chatWith(createMockAdapter("slack")),
+    });
+    tools.post_message?.remove();
+    tools.add_reaction?.update({ name: null });
+    tools.delete_message?.disable();
+    tools.fetch_message?.update({ name: "read_message" });
+    const client = await connectTo(server);
+
+    const [slack] = (await call(client, "list_adapters")).data.adapters;
+
+    expect(slack.tools).toContain("fetch_messages");
+    expect(slack.tools).toContain("read_message");
+    expect(slack.tools).not.toContain("fetch_message");
+    expect(slack.tools).not.toContain("post_message");
+    expect(slack.tools).not.toContain("add_reaction");
+    expect(slack.tools).not.toContain("delete_message");
+    expect(slack.tools).toContain("edit_message");
+  });
+
+  it("runs a callback and input a host puts in through the handle", async () => {
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    const tools = registerChatTools(server, {
+      chat: chatWith(createMockAdapter("slack")),
+    });
+    const callback = vi.fn(async (args: unknown) => ({
+      content: [{ type: "text" as const, text: JSON.stringify(args) }],
+    }));
+    tools.edit_message?.update({
+      paramsSchema: z.object({ text: z.string() }),
+      callback,
+    });
+    const client = await connectTo(server);
+
+    const edited = await call(client, "edit_message", { text: "hi" });
+
+    expect(callback).toHaveBeenCalledOnce();
+    expect(edited.content).toEqual([
+      { type: "text", text: JSON.stringify({ text: "hi" }) },
+    ]);
+  });
+
+  it("lists every tool to a host that collects them with its own handles", async () => {
+    const callbacks = collect({ chat: chatWith(createMockAdapter("slack")) });
+
+    const result = (await callbacks.get("list_adapters")?.({})) as {
+      structuredContent: { adapters: { tools: string[] }[] };
+    };
+
+    expect(result.structuredContent.adapters[0]?.tools).toContain(
+      "post_message",
+    );
+  });
 });
 
 describe("several bots", () => {
+  it("throws Chat SDK's errors, with their codes, to a host that collects the tools", async () => {
+    const callbacks = collect({
+      bots: {
+        acme: chatWith(createMockAdapter("slack", { fetchMessage: undefined })),
+      },
+    });
+
+    await expect(
+      callbacks.get("list_adapters")?.({ bot: "nope" }),
+    ).rejects.toMatchObject({ name: "ChatError", code: "NOT_FOUND" });
+    await expect(
+      callbacks.get("fetch_message")?.({
+        bot: "acme",
+        threadId: "slack:C1:1",
+        messageId: "m1",
+      }),
+    ).rejects.toMatchObject({
+      name: "NotImplementedError",
+      code: "NOT_IMPLEMENTED",
+    });
+  });
+
+  it("asks authorize before every call and before loading the bot, a callback replaced through the handle included", async () => {
+    const load = vi.fn(async () => chatWith(createMockAdapter("slack")));
+    const authorize = vi.fn(({ input }: ChatMcpToolCall) => {
+      if (input.threadId === "slack:C1:private") {
+        throw new Error("Conversation not found");
+      }
+    });
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    const tools = registerChatTools(server, {
+      bots: { list: () => ["acme"], load },
+      authorize,
+    });
+    const callback = vi.fn(async () => ({ content: [] }));
+    tools.delete_message?.update({ callback });
+    const client = await connectTo(server);
+    const target = { bot: "acme", threadId: "slack:C1:private" };
+
+    const posted = await call(client, "post_message", {
+      ...target,
+      message: "hi",
+    });
+    const deleted = await call(client, "delete_message", {
+      ...target,
+      messageId: "m1",
+    });
+    await call(client, "delete_message", {
+      ...target,
+      threadId: "slack:C1:1",
+      messageId: "m1",
+    });
+    await call(client, "list_bots");
+
+    expect(posted.error).toBe("Conversation not found");
+    expect(deleted.error).toBe("Conversation not found");
+    expect(load).not.toHaveBeenCalled();
+    expect(callback).toHaveBeenCalledOnce();
+    expect(authorize).toHaveBeenCalledWith({
+      bot: "acme",
+      tool: "post_message",
+      input: { threadId: "slack:C1:private", message: "hi" },
+    });
+    expect(authorize).toHaveBeenLastCalledWith({
+      tool: "list_bots",
+      input: {},
+    });
+  });
+
   it("lists them and routes every call by its bot", async () => {
     const sales = vi.fn(async (threadId: string) => sent(threadId));
     const support = vi.fn(async (threadId: string) => sent(threadId));
@@ -357,7 +502,7 @@ describe("several bots", () => {
           message: "hi",
         })
       ).error,
-    ).toContain('Unknown bot "nope"');
+    ).toBe('Unknown bot "nope".');
   });
 
   it("describes the bot input as the host names its bots", async () => {

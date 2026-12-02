@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.1
+
+### Added
+
+- `authorize` runs before every tool and before the bot loads, and throws to refuse the call, so a host serving several tenants can allow only the threads it keeps. It also guards a callback put in through a tool's handle, which a wrapper around `registerTool` never sees.
+- The README says how a host that stores its own messages keeps the write tools in step, what a `registerTool` of its own must return, and when to set `scope: false`.
+
+### Changed
+
+- `zod` is a peer dependency, as it is for `chat` and the MCP SDK, so an app keeps one copy. `@chat-adapter/catalog` accepts 4.44, the version `chat` 4.44 brings, rather than installing a second copy.
+
+### Fixed
+
+- `list_adapters` listed every tool registered at first, even the ones a host removed or disabled through their handles. It now lists only the tools still registered and enabled when it is called, and a tool renamed through its handle under its new name.
+- An unknown `bot` failed with "Call list_bots for the bot ids." even where the host removed `list_bots`, and `CHAT_MCP_INSTRUCTIONS` told agents to call it first. Neither names it now.
+- An unknown bot or adapter, and a tool an adapter cannot do, threw a plain `Error`, so a host mapping Chat SDK's errors by their `code` reported them as internal. They are now a `ChatError` with `NOT_FOUND` and a `NotImplementedError`.
+
 ## 0.1.0
 
 Initial release: an MCP server for Chat SDK, over stdio and Streamable HTTP.

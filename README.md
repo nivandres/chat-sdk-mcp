@@ -11,10 +11,10 @@ MCP server for [Chat SDK](https://chat-sdk.dev). It gives AI agents the chat cha
 ## Installation
 
 ```bash
-pnpm add chat-sdk-mcp chat @modelcontextprotocol/server
+pnpm add chat-sdk-mcp chat @modelcontextprotocol/server zod
 ```
 
-Add the adapters your bot uses, such as `@chat-adapter/slack`. ESM only, Node >= 20. `chat` and `@modelcontextprotocol/server` are peers, so you control their versions.
+Add the adapters your bot uses, such as `@chat-adapter/slack`. ESM only, Node >= 20. `chat`, `@modelcontextprotocol/server` and `zod` are peers, so you control their versions and keep one copy of each.
 
 ## Usage
 
@@ -59,7 +59,43 @@ const tools = registerChatTools(server, { chat: bot, preset: "reader" });
 tools.fetch_messages?.update({ description: "Read a support conversation." });
 ```
 
-It returns the SDK handle of each tool, so you can rename, describe, wrap, disable or remove any of them.
+It returns the SDK handle of each tool, so you can rename, describe, wrap, disable or remove any of them. A handle's `inputSchema` is the tool's zod object: extend it in `update({ paramsSchema })` to keep chat-sdk-mcp's field descriptions.
+
+`registerChatTools` takes anything with a `registerTool(name, config, callback)`, such as a tool catalog of your own. What that returns becomes the handle, so return `{}` when you have none.
+
+### Authorizing calls
+
+`authorize` runs before every tool and before the bot loads, and throws to refuse the call. It also guards a callback you put in through a handle:
+
+```typescript
+registerChatTools(server, {
+  bots,
+  authorize: async ({ bot, tool, input }) => {
+    if (input.threadId && !(await keepsThread(bot, input.threadId))) {
+      throw new ChatError("Conversation not found", "NOT_FOUND");
+    }
+  },
+  scope: false,
+});
+```
+
+`scope` confines the tools to one thread or channel; `authorize` decides per call, as a host serving several tenants needs. When it or your `BotSource` confines each call, set `scope: false`, so Chat SDK does not warn that its tools ran unscoped.
+
+### Hosts that keep their own messages
+
+The write tools post, edit, delete and react through the adapter alone, so an app that stores its conversations would fall out of step. Remove them, or run them through your app with `update({ callback })`:
+
+```typescript
+for (const name of [
+  "post_message",
+  "post_channel_message",
+  "send_direct_message",
+] as const) {
+  tools[name]?.remove();
+}
+```
+
+A host that names its bots another way, such as with a `list_channels` tool of its own, removes `list_bots` the same way and describes the input with `botDescription`.
 
 ### Serverless
 
@@ -109,6 +145,7 @@ export { handler as GET, handler as POST };
 | `preset`         | every tool | Chat SDK's `reader`, `messenger` or `moderator`, or several                                                                     |
 | `scope`          | –          | Confine the tools to one thread or channel id, as in Chat SDK                                                                   |
 | `strictScope`    | `false`    | Confine a thread scope to that thread alone                                                                                     |
+| `authorize`      | –          | Runs before every tool, and throws to refuse the call                                                                           |
 
 ### Without code
 
@@ -187,11 +224,11 @@ Most tools are Chat SDK's own, from `chat/ai`, with the same inputs and behavior
 
 `get_user`, `send_direct_message` and `open_dm` take an `adapter` when Chat SDK cannot tell it from the user id, as with WhatsApp numbers. Chat SDK's thread subscriptions are left out, since they change how a live bot answers.
 
-`list_adapters` lists, for each adapter, the tools it implements, and for adapters built from the catalog also leaves out what the catalog says it lacks. A tool an adapter cannot do fails with a message that says so.
+`list_adapters` lists, for each adapter, the tools it implements, and for adapters built from the catalog also leaves out what the catalog says it lacks. A tool removed or disabled through its handle is left out too, and a renamed one is listed by its new name. A tool an adapter cannot do fails with a message that says so.
 
 ## Results and errors
 
-A result is the tool's output as `structuredContent` and the same JSON as text. A result that can be null comes under its key, such as `{ "user": null }`. An error, from Chat SDK, the platform or chat-sdk-mcp, is a tool error carrying its message, such as `Rate limited by slack, retry after 30s`. Nothing wraps either, so a host that wants its own envelope can wrap the tools with their handles.
+A result is the tool's output as `structuredContent` and the same JSON as text. A result that can be null comes under its key, such as `{ "user": null }`. An error, from Chat SDK, the platform or chat-sdk-mcp, is a tool error carrying its message, such as `Rate limited by slack, retry after 30s`. Nothing wraps either, so a host that wants its own envelope can wrap the tools with their handles. chat-sdk-mcp's own errors are Chat SDK's, with a `code`: `NotImplementedError` for a tool an adapter cannot do, and a `ChatError` with `NOT_FOUND` for an unknown bot or adapter.
 
 ## Limits
 

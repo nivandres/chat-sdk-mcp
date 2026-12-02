@@ -1,6 +1,7 @@
 export {
   type BotSource,
   type ChatMcpOptions,
+  type ChatMcpToolCall,
   type RegisteredChatTools,
   registerChatTools,
 } from "./register";

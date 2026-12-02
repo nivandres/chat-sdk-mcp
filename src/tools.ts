@@ -1,6 +1,12 @@
 import type { PlatformFeatureKey } from "@chat-adapter/catalog";
 import type { ToolAnnotations } from "@modelcontextprotocol/server";
-import type { Adapter, Message, UserInfo } from "chat";
+import {
+  type Adapter,
+  ChatError,
+  type Message,
+  NotImplementedError,
+  type UserInfo,
+} from "chat";
 import type {
   ChatBinding,
   ChatToolName,
@@ -71,15 +77,17 @@ function adapterOf(chat: ChatBinding, id: string): Adapter {
 function adapterNamed(chat: ChatBinding, name: string): Adapter {
   const adapter = chat.getAdapter(name as never) as Adapter | undefined;
   if (!adapter)
-    throw new Error(
+    throw new ChatError(
       `Unknown adapter "${name}". Call list_adapters for the adapter names.`,
+      "NOT_FOUND",
     );
   return adapter;
 }
 
 function unsupported(adapter: Adapter, tool: string): never {
-  throw new Error(
+  throw new NotImplementedError(
     `${adapter.name} does not support ${tool}. Call list_adapters for the tools each adapter supports.`,
+    tool,
   );
 }
 

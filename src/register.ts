@@ -1,6 +1,6 @@
 import { getCatalogEntry, getFeatureSupport } from "@chat-adapter/catalog";
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/server";
-import type { Adapter } from "chat";
+import { type Adapter, ChatError } from "chat";
 import {
   type ChatBinding,
   type ChatToolName,
@@ -22,11 +22,23 @@ import {
 } from "./tools";
 
 type MaybePromise<T> = T | Promise<T>;
+type Callback = NonNullable<
+  Parameters<RegisteredTool["update"]>[0]["callback"]
+>;
 
 /** Bots looked up by id on each call, so a host can load them lazily, per tenant. */
 export interface BotSource {
   list(): MaybePromise<string[]>;
   load(id: string): MaybePromise<ChatBinding | undefined>;
+}
+
+/** A tool call, as `authorize` sees it before the tool runs. */
+export interface ChatMcpToolCall {
+  /** The bot id, when several bots are given. */
+  bot?: string;
+  input: Record<string, unknown>;
+  /** The tool's name as registered, before any rename through its handle. */
+  tool: ChatMcpToolName;
 }
 
 /**
@@ -37,8 +49,10 @@ export interface BotSource {
 export type ChatMcpOptions = Omit<
   TanStackChatToolsOptions,
   "chat" | "overrides" | "requireApproval"
-> &
-  (
+> & {
+  /** Runs before every tool, a callback replaced through its handle included, and throws to refuse the call. */
+  authorize?: (call: ChatMcpToolCall) => MaybePromise<void>;
+} & (
     | { chat: ChatBinding; bots?: never; botDescription?: never }
     | {
         bots: Record<string, ChatBinding> | BotSource;
@@ -103,7 +117,7 @@ function supports(
  */
 export function registerChatTools(
   server: Pick<McpServer, "registerTool">,
-  { chat, bots, botDescription, ...options }: ChatMcpOptions,
+  { chat, bots, botDescription, authorize, ...options }: ChatMcpOptions,
 ): RegisteredChatTools {
   const source = chat ? undefined : sourceOf(bots);
   const presets = options.preset && [options.preset].flat();
@@ -113,7 +127,10 @@ export function registerChatTools(
   const toolsets = new WeakMap<ChatBinding, Map<string, TanStackTool>>();
   const guards = new WeakMap<ChatBinding, Guard>();
   const tools: RegisteredChatTools = {};
-  const specs: ToolSpec[] = [];
+  const listed = new Map<
+    ToolSpec,
+    { tool: RegisteredTool | undefined; name: string | null }
+  >();
 
   const toolset = (bound: ChatBinding) => {
     let byName = toolsets.get(bound);
@@ -143,10 +160,21 @@ export function registerChatTools(
     if (chat) return chat;
     const bound = await source?.load(String(bot));
     if (!bound) {
-      throw new Error(`Unknown bot "${bot}". Call list_bots for the bot ids.`);
+      throw new ChatError(`Unknown bot "${bot}".`, "NOT_FOUND");
     }
     return bound;
   };
+
+  const authorized = (tool: ChatMcpToolName, callback: Callback): Callback =>
+    authorize
+      ? async (args, ctx) => {
+          const { bot, ...input } = args as Record<string, unknown> & {
+            bot?: string;
+          };
+          await authorize({ bot, tool, input });
+          return callback(args, ctx);
+        }
+      : callback;
 
   const register = (
     spec: ToolSpec,
@@ -154,20 +182,37 @@ export function registerChatTools(
     input: z.ZodObject,
     run: (bound: ChatBinding, input: Record<string, unknown>) => unknown,
   ) => {
-    tools[spec.name as ChatMcpToolName] = server.registerTool(
-      spec.name,
+    const name = spec.name as ChatMcpToolName;
+    const tool = server.registerTool(
+      name,
       {
         title: spec.title,
         description,
         inputSchema: source ? input.extend({ bot: botInput }) : input,
         annotations: spec.annotations,
       },
-      async ({ bot, ...args }: Record<string, unknown>) => {
+      authorized(name, async (input) => {
+        const { bot, ...args } = input as Record<string, unknown>;
         const bound = await resolve(bot);
         await bound.initialize();
         return structured(await run(bound, args));
-      },
+      }),
     );
+    const entry = { tool, name: name as string | null };
+    const update = tool?.update;
+    if (update) {
+      tool.update = (updates) => {
+        update.call(tool, {
+          ...updates,
+          ...(updates.callback && {
+            callback: authorized(name, updates.callback),
+          }),
+        });
+        if (updates.name !== undefined) entry.name = updates.name;
+      };
+    }
+    tools[name] = tool;
+    return entry;
   };
 
   for (const tool of createTanStackTools({
@@ -182,17 +227,19 @@ export function registerChatTools(
     const extension = EXTENSIONS[name];
     const key = RESULT_KEYS[name];
     const input = tool.inputSchema as z.ZodObject;
-    specs.push(spec);
-    register(
+    listed.set(
       spec,
-      tool.description,
-      extension ? input.extend(extension.input) : input,
-      async (bound, args) => {
-        const extended = await extension?.run(bound, args, guard(bound));
-        if (extended !== undefined) return extended;
-        const result = await toolset(bound).get(name)?.execute(args);
-        return key ? { [key]: result } : result;
-      },
+      register(
+        spec,
+        tool.description,
+        extension ? input.extend(extension.input) : input,
+        async (bound, args) => {
+          const extended = await extension?.run(bound, args, guard(bound));
+          if (extended !== undefined) return extended;
+          const result = await toolset(bound).get(name)?.execute(args);
+          return key ? { [key]: result } : result;
+        },
+      ),
     );
   }
 
@@ -203,9 +250,11 @@ export function registerChatTools(
     ) {
       continue;
     }
-    specs.push(own);
-    register(own, own.description, own.input, (bound, args) =>
-      own.run(bound, args as never, guard(bound)),
+    listed.set(
+      own,
+      register(own, own.description, own.input, (bound, args) =>
+        own.run(bound, args as never, guard(bound)),
+      ),
     );
   }
 
@@ -221,9 +270,13 @@ export function registerChatTools(
           return {
             name,
             userName: adapter.userName,
-            tools: specs
-              .filter((spec) => supports(adapter, spec, slugs[name]))
-              .map((spec) => spec.name),
+            tools: [...listed].flatMap(([spec, { tool, name: current }]) =>
+              current &&
+              tool?.enabled !== false &&
+              supports(adapter, spec, slugs[name])
+                ? [current]
+                : [],
+            ),
           };
         }),
       };
@@ -240,7 +293,9 @@ export function registerChatTools(
         inputSchema: z.object({}),
         annotations: DISCOVERY,
       },
-      async () => structured({ bots: await source.list() }),
+      authorized("list_bots", async () =>
+        structured({ bots: await source.list() }),
+      ),
     );
   }
 

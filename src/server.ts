@@ -10,7 +10,7 @@ declare const __VERSION__: string;
 
 /** What the server tells agents before they call a tool; reuse it when you register the tools on your own server. */
 export const CHAT_MCP_INSTRUCTIONS =
-  "Chat SDK tools for the chat adapters behind this server. Call list_adapters first: it names each adapter and the tools that work on it (call list_bots first when tools take a bot). Thread ids (slack:C123:1700000000.000100) and channel ids (slack:C123) are full Chat SDK ids that start with the adapter name; pass them back unchanged. Message and user ids are the platform's own. Paged reads return nextCursor; pass it back as cursor.";
+  "Chat SDK tools for the chat adapters behind this server. Call list_adapters first: it names each adapter and the tools that work on it. A tool's bot input, when it has one, says where bot ids come from. Thread ids (slack:C123:1700000000.000100) and channel ids (slack:C123) are full Chat SDK ids that start with the adapter name; pass them back unchanged. Message and user ids are the platform's own. Paged reads return nextCursor; pass it back as cursor.";
 
 /**
  * An MCP server with every Chat SDK tool, for one `Chat` or several.
