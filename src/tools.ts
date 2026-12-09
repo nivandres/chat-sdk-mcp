@@ -4,6 +4,7 @@ import {
   type Adapter,
   ChatError,
   type Message,
+  type MessageSubject,
   NotImplementedError,
   type UserInfo,
 } from "chat";
@@ -279,10 +280,49 @@ export const EXTENSIONS: Partial<Record<ChatToolName, Extension>> = {
   },
 };
 
-const MESSAGE_INPUT = z.object({
+const THREAD_INPUT = z.object({
   threadId: z.string().describe("Full thread id including adapter prefix"),
+});
+
+const MESSAGE_INPUT = THREAD_INPUT.extend({
   messageId: z.string().describe("Platform message id"),
 });
+
+const CHANNEL_THREADS_INPUT = z.object({
+  channelId: z.string().describe("Full channel id"),
+  maxThreads: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Most threads to return; 5 when omitted"),
+  messagesPerThread: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Most recent messages to return per thread"),
+  cursor: z
+    .string()
+    .optional()
+    .describe("Pagination cursor from a previous call"),
+});
+
+function projectSubject(subject: MessageSubject) {
+  return {
+    id: subject.id,
+    type: subject.type,
+    title: subject.title,
+    status: subject.status,
+    description: subject.description,
+    url: subject.url,
+    labels: subject.labels,
+    author: subject.author,
+    assignee: subject.assignee,
+  };
+}
 
 export const OWN_TOOLS = [
   {
@@ -305,6 +345,61 @@ export const OWN_TOOLS = [
       if (!adapter.fetchMessage) unsupported(adapter, "fetch_message");
       const message = await adapter.fetchMessage(threadId, messageId);
       return { message: message && projectMessage(message) };
+    },
+  },
+  {
+    name: "fetch_subject",
+    title: "Fetch subject",
+    description:
+      "Fetch what a thread is about where its messages are comments on an issue, pull request, merge request or page: its title, status, description, labels, author, assignee and url. Returns null when there is none.",
+    annotations: READ_ONLY,
+    method: "fetchSubject",
+    feature: "parentSubject",
+    presets: ["reader", "messenger", "moderator"],
+    input: THREAD_INPUT,
+    async run(
+      chat: ChatBinding,
+      { threadId }: z.infer<typeof THREAD_INPUT>,
+      guard,
+    ) {
+      guard(threadId);
+      const adapter = adapterOf(chat, threadId);
+      if (!adapter.fetchSubject) unsupported(adapter, "fetch_subject");
+      const [first] = (
+        await chat.history.thread.list(threadId, {
+          limit: 1,
+          direction: "forward",
+        })
+      ).messages;
+      const subject = first && (await adapter.fetchSubject(first.raw));
+      return { subject: subject ? projectSubject(subject) : null };
+    },
+  },
+  {
+    name: "list_threads_with_messages",
+    title: "List threads with messages",
+    description:
+      "List a channel's threads, most recently active first, each with its latest messages, in one call. Pass nextCursor back as cursor for the next page.",
+    annotations: READ_ONLY,
+    method: "listThreads",
+    feature: "listThreads",
+    presets: ["reader", "moderator"],
+    input: CHANNEL_THREADS_INPUT,
+    async run(
+      chat: ChatBinding,
+      { channelId, ...options }: z.infer<typeof CHANNEL_THREADS_INPUT>,
+      guard,
+    ) {
+      guard(channelId);
+      const { threads, nextCursor } =
+        await chat.history.channel.listThreadsWithMessages(channelId, options);
+      return {
+        threads: threads.map(({ threadId, messages }) => ({
+          threadId,
+          messages: messages.map(projectMessage),
+        })),
+        nextCursor,
+      };
     },
   },
   {

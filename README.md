@@ -199,28 +199,30 @@ const server = createChatMcpServer(await loadConfig("./chat-sdk-mcp.json"));
 
 Most tools are Chat SDK's own, from `chat/ai`, with the same inputs and behavior. chat-sdk-mcp adds what its toolset leaves out. Thread ids (`slack:C123:1700000000.000100`) and channel ids (`slack:C123`) are full Chat SDK ids.
 
-| Tool                      | What it does                                                          | Annotations |
-| ------------------------- | --------------------------------------------------------------------- | ----------- |
-| `list_adapters`           | Each adapter, with the tools that work on it                          | read-only   |
-| `list_bots`               | The bot ids, with several bots                                        | read-only   |
-| `fetch_messages`          | A thread's messages, paged                                            | read-only   |
-| `fetch_channel_messages`  | A channel's top-level messages, paged                                 | read-only   |
-| `fetch_message`           | One message by id                                                     | read-only   |
-| `fetch_thread`            | A thread's channel and whether it is a DM                             | read-only   |
-| `list_threads`            | A channel's threads, paged                                            | read-only   |
-| `get_thread_participants` | The people in a thread, bots left out                                 | read-only   |
-| `get_channel_info`        | A channel's name, member count and visibility                         | read-only   |
-| `get_user`                | A user's profile, `null` when unknown                                 | read-only   |
-| `post_message`            | Post in a thread, or reply to a message in it with `replyToMessageId` |             |
-| `post_channel_message`    | Post at the top of a channel                                          |             |
-| `send_direct_message`     | DM a user                                                             |             |
-| `open_dm`                 | The DM thread with a user, to read or post                            | idempotent  |
-| `start_typing`            | Show the typing indicator                                             | idempotent  |
-| `mark_as_read`            | Mark a message as read                                                | idempotent  |
-| `add_reaction`            | React to a message                                                    | idempotent  |
-| `edit_message`            | Edit the bot's message                                                | destructive |
-| `delete_message`          | Delete a message                                                      | destructive |
-| `remove_reaction`         | Remove a reaction                                                     | destructive |
+| Tool                         | What it does                                                          | Annotations |
+| ---------------------------- | --------------------------------------------------------------------- | ----------- |
+| `list_adapters`              | Each adapter, with the tools that work on it                          | read-only   |
+| `list_bots`                  | The bot ids, with several bots                                        | read-only   |
+| `fetch_messages`             | A thread's messages, paged                                            | read-only   |
+| `fetch_channel_messages`     | A channel's top-level messages, paged                                 | read-only   |
+| `fetch_message`              | One message by id                                                     | read-only   |
+| `fetch_thread`               | A thread's channel and whether it is a DM                             | read-only   |
+| `fetch_subject`              | The issue, pull request or page a thread's comments are on            | read-only   |
+| `list_threads`               | A channel's threads, paged                                            | read-only   |
+| `list_threads_with_messages` | A channel's threads with their latest messages, paged                 | read-only   |
+| `get_thread_participants`    | The people in a thread, bots left out                                 | read-only   |
+| `get_channel_info`           | A channel's name, member count and visibility                         | read-only   |
+| `get_user`                   | A user's profile, `null` when unknown                                 | read-only   |
+| `post_message`               | Post in a thread, or reply to a message in it with `replyToMessageId` |             |
+| `post_channel_message`       | Post at the top of a channel                                          |             |
+| `send_direct_message`        | DM a user                                                             |             |
+| `open_dm`                    | The DM thread with a user, to read or post                            | idempotent  |
+| `start_typing`               | Show the typing indicator                                             | idempotent  |
+| `mark_as_read`               | Mark a message as read                                                | idempotent  |
+| `add_reaction`               | React to a message                                                    | idempotent  |
+| `edit_message`               | Edit the bot's message                                                | destructive |
+| `delete_message`             | Delete a message                                                      | destructive |
+| `remove_reaction`            | Remove a reaction                                                     | destructive |
 
 `get_user`, `send_direct_message` and `open_dm` take an `adapter` when Chat SDK cannot tell it from the user id, as with WhatsApp numbers. Chat SDK's thread subscriptions are left out, since they change how a live bot answers.
 

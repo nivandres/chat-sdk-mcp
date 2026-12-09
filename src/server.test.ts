@@ -1,4 +1,8 @@
-import { createMockAdapter, createMockState } from "@chat-adapter/tests";
+import {
+  createMockAdapter,
+  createMockState,
+  createTestMessage,
+} from "@chat-adapter/tests";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -299,6 +303,92 @@ describe("createChatMcpServer", () => {
       threadId: "slack:C1:1",
       messageId: "m9",
     });
+  });
+
+  it("fetches what a thread is about from its first message", async () => {
+    const fetchMessages = vi.fn(async () => ({
+      messages: [createTestMessage("c1", "lgtm", { raw: { issue: 7 } })],
+    }));
+    const fetchSubject = vi.fn(async () => ({
+      id: "7",
+      type: "issue",
+      title: "Crash on start",
+      status: "open",
+      raw: { secret: true },
+    }));
+    const { client } = await connect({}, { fetchMessages, fetchSubject });
+
+    const { data } = await call(client, "fetch_subject", {
+      threadId: "slack:C1:1",
+    });
+
+    expect(fetchMessages).toHaveBeenCalledWith("slack:C1:1", {
+      limit: 1,
+      direction: "forward",
+    });
+    expect(fetchSubject).toHaveBeenCalledWith({ issue: 7 });
+    expect(data).toEqual({
+      subject: {
+        id: "7",
+        type: "issue",
+        title: "Crash on start",
+        status: "open",
+      },
+    });
+    expect(
+      (await call(client, "list_adapters")).data.adapters[0].tools,
+    ).toContain("fetch_subject");
+  });
+
+  it("says so when an adapter has no subjects, and lists it without fetch_subject", async () => {
+    const { client } = await connect();
+
+    const { error } = await call(client, "fetch_subject", {
+      threadId: "slack:C1:1",
+    });
+
+    expect(error).toContain("slack does not support fetch_subject");
+    expect(
+      (await call(client, "list_adapters")).data.adapters[0].tools,
+    ).not.toContain("fetch_subject");
+  });
+
+  it("lists a channel's threads with their messages, within the scope", async () => {
+    const listThreads = vi.fn(async () => ({
+      threads: [
+        { id: "slack:C1:1", rootMessage: createTestMessage("r1", "root") },
+      ],
+      nextCursor: "next",
+    }));
+    const fetchMessages = vi.fn(async () => ({
+      messages: [createTestMessage("m1", "hello")],
+    }));
+    const { client } = await connect(
+      { scope: "slack:C1" },
+      { listThreads, fetchMessages },
+    );
+
+    const { data } = await call(client, "list_threads_with_messages", {
+      channelId: "slack:C1",
+      maxThreads: 3,
+      messagesPerThread: 2,
+    });
+    const outside = await call(client, "list_threads_with_messages", {
+      channelId: "slack:C2",
+    });
+
+    expect(listThreads).toHaveBeenCalledWith("slack:C1", {
+      cursor: undefined,
+      limit: 3,
+    });
+    expect(fetchMessages).toHaveBeenCalledWith("slack:C1:1", { limit: 2 });
+    expect(data).toMatchObject({
+      threads: [
+        { threadId: "slack:C1:1", messages: [{ id: "m1", text: "hello" }] },
+      ],
+      nextCursor: "next",
+    });
+    expect(outside.error).toContain("Tool call blocked");
   });
 
   it("keeps Chat SDK's tools and its own to the scope", async () => {
