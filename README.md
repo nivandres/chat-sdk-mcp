@@ -224,7 +224,7 @@ Most tools are Chat SDK's own, from `chat/ai`, with the same inputs and behavior
 
 `get_user`, `send_direct_message` and `open_dm` take an `adapter` when Chat SDK cannot tell it from the user id, as with WhatsApp numbers. Chat SDK's thread subscriptions are left out, since they change how a live bot answers.
 
-`list_adapters` lists, for each adapter, the tools it implements, and for adapters built from the catalog also leaves out what the catalog says it lacks. A tool removed or disabled through its handle is left out too, and a renamed one is listed by its new name. A tool an adapter cannot do fails with a message that says so.
+`list_adapters` lists, for each adapter, the tools it implements, and for adapters built from the catalog also leaves out what the catalog says it lacks. Under `partial` it names, by the catalog's words, what limits a tool there, such as `{ "fetch_messages": "Cached" }` on Telegram. A tool removed or disabled through its handle is left out too, and a renamed one is listed by its new name. A tool an adapter cannot do fails with a message that says so.
 
 ## Results and errors
 

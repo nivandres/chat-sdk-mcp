@@ -93,7 +93,7 @@ describe("loadConfig", () => {
     expect(options.chat?.getAdapter("slack" as never)).toBeDefined();
   });
 
-  it("hides the tools the catalog says an adapter lacks, for adapters it built", async () => {
+  it("hides the tools the catalog says an adapter lacks, and names what limits the rest, for adapters it built", async () => {
     const options = await loadConfig(
       { adapters: { telegram: entry({ name: "telegram" }, "telegram") } },
       {},
@@ -109,10 +109,14 @@ describe("loadConfig", () => {
       arguments: {},
     });
     const [telegram] = (
-      result.structuredContent as { adapters: { tools: string[] }[] }
+      result.structuredContent as {
+        adapters: { tools: string[]; partial: Record<string, string> }[];
+      }
     ).adapters;
 
     expect(telegram?.tools).toContain("post_message");
     expect(telegram?.tools).not.toContain("list_threads");
+    expect(telegram?.partial).toMatchObject({ fetch_messages: "Cached" });
+    expect(telegram?.partial).not.toHaveProperty("post_message");
   });
 });

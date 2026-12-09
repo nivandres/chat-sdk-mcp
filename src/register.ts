@@ -1,4 +1,8 @@
-import { getCatalogEntry, getFeatureSupport } from "@chat-adapter/catalog";
+import {
+  type FeatureSupport,
+  getCatalogEntry,
+  getFeatureSupport,
+} from "@chat-adapter/catalog";
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/server";
 import { type Adapter, ChatError } from "chat";
 import {
@@ -91,18 +95,16 @@ function structured(data: unknown) {
   };
 }
 
-function supports(
+function supportOf(
   adapter: Adapter,
   spec: ToolSpec,
   slug: string | undefined,
-): boolean {
-  if (spec.method && typeof adapter[spec.method] !== "function") return false;
+): FeatureSupport | undefined | null {
+  if (spec.method && typeof adapter[spec.method] !== "function") return null;
   const entry = slug && getCatalogEntry(slug);
-  return (
-    !entry ||
-    !spec.feature ||
-    getFeatureSupport(entry, spec.feature).status !== "no"
-  );
+  const support =
+    entry && spec.feature ? getFeatureSupport(entry, spec.feature) : undefined;
+  return support?.status === "no" ? null : support;
 }
 
 /**
@@ -260,22 +262,32 @@ export function registerChatTools(
 
   register(
     { name: "list_adapters", title: "List adapters", annotations: DISCOVERY },
-    "List the chat adapters this server reaches, each with the tools that work on it. Thread and channel ids start with the adapter name.",
+    "List the chat adapters this server reaches, each with the tools that work on it and, under partial, what limits a tool there, such as history read from a cache. Thread and channel ids start with the adapter name.",
     z.object({}),
     (bound) => {
       const slugs = catalogSlugs.get(bound) ?? {};
       return {
         adapters: Object.keys(bound.webhooks).map((name) => {
           const adapter = bound.getAdapter(name as never) as Adapter;
+          const available = [...listed].flatMap(
+            ([spec, { tool, name: current }]) => {
+              const support =
+                current && tool?.enabled !== false
+                  ? supportOf(adapter, spec, slugs[name])
+                  : null;
+              return current && support !== null ? [{ current, support }] : [];
+            },
+          );
           return {
             name,
             userName: adapter.userName,
-            tools: [...listed].flatMap(([spec, { tool, name: current }]) =>
-              current &&
-              tool?.enabled !== false &&
-              supports(adapter, spec, slugs[name])
-                ? [current]
-                : [],
+            tools: available.map(({ current }) => current),
+            partial: Object.fromEntries(
+              available.flatMap(({ current, support }) =>
+                support?.status === "partial"
+                  ? [[current, support.label ?? support.status]]
+                  : [],
+              ),
             ),
           };
         }),
