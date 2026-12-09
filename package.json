@@ -1,6 +1,6 @@
 {
   "name": "chat-sdk-mcp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "MCP server for Chat SDK: let agents read and act on every chat adapter over stdio or Streamable HTTP",
   "author": "nivandres",
   "license": "MIT",
@@ -14,12 +14,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nivandres/chat-mcp.git"
+    "url": "git+https://github.com/nivandres/chat-sdk-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/nivandres/chat-mcp/issues"
+    "url": "https://github.com/nivandres/chat-sdk-mcp/issues"
   },
-  "homepage": "https://github.com/nivandres/chat-mcp#readme",
+  "homepage": "https://github.com/nivandres/chat-sdk-mcp#readme",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

@@ -850,6 +850,19 @@ describe("several bots", () => {
     await expect(
       callbacks.get("fetch_message")?.({
         bot: "acme",
+        threadId: "nope:C1:1",
+        messageId: "m1",
+      }),
+    ).rejects.toMatchObject({ name: "ChatError", code: "ADAPTER_NOT_FOUND" });
+    await expect(
+      callbacks.get("list_threads_with_messages")?.({
+        bot: "acme",
+        channelId: "nope:C1",
+      }),
+    ).rejects.toMatchObject({ name: "ChatError", code: "ADAPTER_NOT_FOUND" });
+    await expect(
+      callbacks.get("fetch_message")?.({
+        bot: "acme",
         threadId: "slack:C1:1",
         messageId: "m1",
       }),

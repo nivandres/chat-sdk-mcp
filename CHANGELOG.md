@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- `fetch_subject` reads the issue, pull request or page a thread comments on, and `list_threads_with_messages` reads a channel's threads with their latest messages.
+- `download_attachment` and `get_user_avatar` return media inline up to `maxInlineBytes`, and always as a resource link. `registerChatResources` serves the `chat://` links attachments get, through `authorize` and the scope, and `createChatMcpServer` registers it. Downloads go through the `fetch` a host gives and stop at `maxDownloadBytes`. `mediaResult` and `mediaContents` let a host that keeps its own media return it the same way.
+- `list_adapters` names under `partial` what limits a tool on each adapter, as the catalog says.
+
+### Changed
+
+- An unknown adapter fails with Chat SDK's own `ADAPTER_NOT_FOUND`, rather than `NOT_FOUND`.
+
+### Fixed
+
+- `fetch_message` threw a `TypeError` for a thread id whose adapter is unknown, and `list_threads_with_messages` a plain `Error` for such a channel id.
+
 ## 0.1.1
 
 ### Added

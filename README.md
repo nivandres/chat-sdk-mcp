@@ -247,7 +247,7 @@ A host that keeps its own media replaces either tool's callback with `update({ c
 
 ## Results and errors
 
-A result is the tool's output as `structuredContent` and the same JSON as text. A result that can be null comes under its key, such as `{ "user": null }`. An error, from Chat SDK, the platform or chat-sdk-mcp, is a tool error carrying its message, such as `Rate limited by slack, retry after 30s`. Nothing wraps either, so a host that wants its own envelope can wrap the tools with their handles. chat-sdk-mcp's own errors are Chat SDK's, with a `code`: `NotImplementedError` for a tool an adapter cannot do, a `ChatError` with `NOT_FOUND` for an unknown bot or adapter, or a missing message or attachment, and with `DOWNLOAD_FAILED` for media too large or not downloaded, naming only the URL's host.
+A result is the tool's output as `structuredContent` and the same JSON as text. A result that can be null comes under its key, such as `{ "user": null }`. An error, from Chat SDK, the platform or chat-sdk-mcp, is a tool error carrying its message, such as `Rate limited by slack, retry after 30s`. Nothing wraps either, so a host that wants its own envelope can wrap the tools with their handles. chat-sdk-mcp's own errors are Chat SDK's, with a `code`: `NotImplementedError` for a tool an adapter cannot do, a `ChatError` with `NOT_FOUND` for an unknown bot, or a missing message or attachment, with `ADAPTER_NOT_FOUND` for an unknown adapter, as Chat SDK's own, and with `DOWNLOAD_FAILED` for media too large or not downloaded, naming only the URL's host.
 
 ## Limits
 

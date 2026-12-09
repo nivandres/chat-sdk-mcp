@@ -94,7 +94,7 @@ function toPostable(input: PostableInput) {
 }
 
 function adapterOf(chat: ChatBinding, id: string): Adapter {
-  return chat.getAdapter(id.split(":")[0] as never) as Adapter;
+  return adapterNamed(chat, id.split(":")[0] ?? id);
 }
 
 function adapterNamed(chat: ChatBinding, name: string): Adapter {
@@ -102,7 +102,7 @@ function adapterNamed(chat: ChatBinding, name: string): Adapter {
   if (!adapter)
     throw new ChatError(
       `Unknown adapter "${name}". Call list_adapters for the adapter names.`,
-      "NOT_FOUND",
+      "ADAPTER_NOT_FOUND",
     );
   return adapter;
 }
@@ -423,6 +423,7 @@ export const OWN_TOOLS = [
       guard,
     ) {
       guard(channelId);
+      adapterOf(chat, channelId);
       const { threads, nextCursor } =
         await chat.history.channel.listThreadsWithMessages(channelId, options);
       return {
