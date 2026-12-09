@@ -30,6 +30,8 @@ const ENV = z.object({
   CHAT_MCP_HOST: z.string().default("127.0.0.1"),
   CHAT_MCP_PORT: z.coerce.number().int().positive().default(3000),
   CHAT_MCP_AUTH_TOKEN: z.string().min(16).optional(),
+  CHAT_MCP_MAX_INLINE_BYTES: z.coerce.number().int().min(0).optional(),
+  CHAT_MCP_MAX_DOWNLOAD_BYTES: z.coerce.number().int().positive().optional(),
 });
 
 const parsed = ENV.safeParse(process.env);
@@ -39,8 +41,14 @@ if (!parsed.success) {
   );
   process.exit(1);
 }
-const { CHAT_MCP_PRESET, CHAT_MCP_HOST, CHAT_MCP_PORT, CHAT_MCP_AUTH_TOKEN } =
-  parsed.data;
+const {
+  CHAT_MCP_PRESET,
+  CHAT_MCP_HOST,
+  CHAT_MCP_PORT,
+  CHAT_MCP_AUTH_TOKEN,
+  CHAT_MCP_MAX_INLINE_BYTES,
+  CHAT_MCP_MAX_DOWNLOAD_BYTES,
+} = parsed.data;
 
 const options = {
   ...(await loadConfig().catch((error: unknown) => {
@@ -48,6 +56,8 @@ const options = {
     process.exit(1);
   })),
   preset: CHAT_MCP_PRESET,
+  maxInlineBytes: CHAT_MCP_MAX_INLINE_BYTES,
+  maxDownloadBytes: CHAT_MCP_MAX_DOWNLOAD_BYTES,
 };
 
 if (command === "stdio") {

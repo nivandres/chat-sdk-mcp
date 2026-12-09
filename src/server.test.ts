@@ -8,7 +8,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
-import { type Adapter, Chat } from "chat";
+import { type Adapter, type Attachment, Chat } from "chat";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -17,11 +17,22 @@ import {
   type ChatMcpToolCall,
   createChatMcpHandler,
   createChatMcpServer,
+  registerChatResources,
   registerChatTools,
 } from "./index";
 
 type Options = Partial<
-  Pick<ChatMcpOptions, "preset" | "scope" | "strictScope">
+  Pick<
+    ChatMcpOptions,
+    | "preset"
+    | "scope"
+    | "strictScope"
+    | "authorize"
+    | "maxInlineBytes"
+    | "maxDownloadBytes"
+    | "structuredMedia"
+    | "fetch"
+  >
 >;
 
 function chatWith(adapter: Adapter) {
@@ -486,6 +497,342 @@ describe("createChatMcpServer", () => {
     expect(result.structuredContent.adapters[0]?.tools).toContain(
       "post_message",
     );
+  });
+});
+
+describe("media", () => {
+  const PNG = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const withAttachments = (...attachments: Attachment[]) => ({
+    fetchMessage: vi.fn(async (threadId: string, id: string) =>
+      createTestMessage(id, "see attached", { threadId, attachments }),
+    ),
+  });
+  const image = {
+    type: "image" as const,
+    name: "chart.png",
+    mimeType: "image/png",
+    fetchData: async () => Buffer.from(PNG),
+  };
+  const target = { threadId: "slack:C1:1", messageId: "m1", index: 0 };
+  const uri = "chat://attachments/slack%3AC1%3A1/m1/0";
+
+  it("downloads an attachment with the adapter's credentials, inline and as a resource link", async () => {
+    const { client } = await connect({}, withAttachments(image));
+
+    const { data, content } = await call(client, "download_attachment", target);
+
+    const attachment = {
+      uri,
+      name: "chart.png",
+      type: "image",
+      mimeType: "image/png",
+      size: 8,
+    };
+    expect(data).toEqual({ attachment });
+    expect(content).toEqual([
+      { type: "text", text: JSON.stringify({ attachment }) },
+      { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+      {
+        type: "resource_link",
+        uri,
+        name: "chart.png",
+        mimeType: "image/png",
+        size: 8,
+      },
+    ]);
+  });
+
+  it("reads the linked attachment as a resource, as the tool's own call", async () => {
+    const authorize = vi.fn();
+    const { client } = await connect(
+      { authorize, scope: "slack:C1" },
+      withAttachments(image),
+    );
+
+    const { contents } = await client.readResource({ uri });
+
+    expect(contents).toEqual([
+      { uri, mimeType: "image/png", blob: "iVBORw0KGgo=" },
+    ]);
+    expect(authorize).toHaveBeenCalledWith({
+      bot: undefined,
+      tool: "download_attachment",
+      input: target,
+    });
+    await expect(
+      client.readResource({ uri: "chat://attachments/slack%3AC2%3A1/m1/0" }),
+    ).rejects.toThrow("Tool call blocked");
+  });
+
+  it("links only what is over the inline limit, or not an image or text, and puts the data in structured content when asked", async () => {
+    const { client } = await connect(
+      { maxInlineBytes: 3, structuredMedia: true },
+      withAttachments(image, {
+        type: "file",
+        name: "notes.md",
+        mimeType: "text/markdown",
+        fetchData: async () => Buffer.from("hi"),
+      }),
+    );
+
+    const large = await call(client, "download_attachment", target);
+    const text = await call(client, "download_attachment", {
+      ...target,
+      index: 1,
+    });
+
+    expect(large.content.map(({ type }) => type)).toEqual([
+      "text",
+      "resource_link",
+    ]);
+    expect(large.data.attachment.data).toBe("iVBORw0KGgo=");
+    expect(text.content[1]).toEqual({
+      type: "resource",
+      resource: {
+        uri: "chat://attachments/slack%3AC1%3A1/m1/1",
+        mimeType: "text/markdown",
+        text: "hi",
+      },
+    });
+  });
+
+  it("downloads an attachment's public url through the host's fetch, telling an image by its bytes, and says when there is none", async () => {
+    const fetch = vi.fn(
+      async () =>
+        new Response(PNG, {
+          headers: { "content-type": "application/octet-stream" },
+        }),
+    );
+    const { client } = await connect(
+      { fetch },
+      withAttachments({ type: "image", url: "https://cdn.test/a" }),
+    );
+
+    const { data, content } = await call(client, "download_attachment", target);
+    const missing = await call(client, "download_attachment", {
+      ...target,
+      index: 1,
+    });
+
+    expect(fetch).toHaveBeenCalledWith("https://cdn.test/a", {
+      signal: expect.any(AbortSignal),
+    });
+    expect(data.attachment).toMatchObject({ mimeType: "image/png", size: 8 });
+    expect(content[1]).toMatchObject({ type: "image" });
+    expect(missing.error).toBe("Message m1 has no attachment 1.");
+  });
+
+  it("says why a download failed, naming only the URL's host", async () => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith("/offline")) throw new TypeError(`fetch failed: ${url}`);
+      if (url.endsWith("/slow")) {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }
+      return new Response(null, { status: url.endsWith("/gone") ? 404 : 403 });
+    });
+    const { client } = await connect(
+      { fetch },
+      withAttachments(
+        { type: "file", url: "https://api.telegram.test/file/botSECRET/a" },
+        { type: "file", url: "https://user:SECRET@cdn.test/gone" },
+        { type: "file", url: "https://cdn.test/SECRET/offline" },
+        { type: "file", url: "https://cdn.test/SECRET/slow" },
+        { type: "file", url: "SECRET" },
+      ),
+    );
+
+    const errors = await Promise.all(
+      [0, 1, 2, 3, 4].map(
+        async (index) =>
+          (await call(client, "download_attachment", { ...target, index }))
+            .error,
+      ),
+    );
+
+    expect(errors).toEqual([
+      "Downloading from api.telegram.test failed with 403.",
+      "Downloading from cdn.test failed with 404.",
+      "Downloading from cdn.test failed with a network error.",
+      "Downloading from cdn.test timed out.",
+      "The media's URL is invalid.",
+    ]);
+  });
+
+  it("refuses media over the download limit, before downloading it when its size is known", async () => {
+    const fetchData = vi.fn(async () => Buffer.from(PNG));
+    const { client } = await connect(
+      { maxDownloadBytes: 3, fetch: async () => new Response(PNG) },
+      withAttachments(
+        image,
+        { type: "image", url: "https://cdn.test/a" },
+        { type: "file", name: "big.zip", size: 10, fetchData },
+      ),
+    );
+
+    const at = (index: number) =>
+      call(client, "download_attachment", { ...target, index });
+    const downloaded = await at(0);
+    const streamed = await at(1);
+    const sized = await at(2);
+
+    expect(downloaded.error).toBe("chart.png is larger than 3 bytes.");
+    expect(streamed.error).toBe(
+      "The file from cdn.test is larger than 3 bytes.",
+    );
+    expect(sized.error).toBe("big.zip is larger than 3 bytes.");
+    expect(fetchData).not.toHaveBeenCalled();
+  });
+
+  it("inlines an image only when its bytes are PNG, JPEG, GIF or WebP, keeping the declared type otherwise", async () => {
+    const { client } = await connect(
+      {},
+      withAttachments(
+        ...[
+          ["ffd8ffe000104a46", "application/octet-stream"],
+          ["524946460000000057454250", undefined],
+          ["474946383961", "image/png"],
+          ["3c68746d6c3e", "image/png"],
+          ["", "image/jpeg"],
+          ["89504e470d0a1a", "image/png"],
+          ["474946383861", "image/gif"],
+          ["524946460000000057415645", "image/webp"],
+        ].map(([hex, mimeType]) => ({
+          type: "image" as const,
+          mimeType,
+          fetchData: async () => Buffer.from(String(hex), "hex"),
+        })),
+      ),
+    );
+
+    const results = await Promise.all(
+      [0, 1, 2, 3, 4, 5, 6, 7].map((index) =>
+        call(client, "download_attachment", { ...target, index }),
+      ),
+    );
+
+    expect(
+      results.map(({ data, content }) => [
+        data.attachment.mimeType,
+        (content as { type: string; mimeType?: string }[]).find(
+          ({ type }) => type === "image",
+        )?.mimeType,
+      ]),
+    ).toEqual([
+      ["image/jpeg", "image/jpeg"],
+      ["image/webp", "image/webp"],
+      ["image/gif", "image/gif"],
+      ["image/png", undefined],
+      ["image/jpeg", undefined],
+      ["image/png", undefined],
+      ["image/gif", undefined],
+      ["image/webp", undefined],
+    ]);
+  });
+
+  it("inlines up to 3 MiB by default", async () => {
+    const sized = (size: number) => {
+      const data = new Uint8Array(size);
+      data.set(PNG);
+      return {
+        type: "image" as const,
+        fetchData: async () => Buffer.from(data),
+      };
+    };
+    const { client } = await connect(
+      {},
+      withAttachments(sized(3 * 1024 * 1024), sized(3 * 1024 * 1024 + 1)),
+    );
+
+    const fits = await call(client, "download_attachment", target);
+    const over = await call(client, "download_attachment", {
+      ...target,
+      index: 1,
+    });
+
+    expect(fits.content[1]).toMatchObject({ type: "image" });
+    expect(over.content[1]).toMatchObject({ type: "resource_link" });
+  });
+
+  it("says when the message itself is not found", async () => {
+    const { client } = await connect({}, { fetchMessage: async () => null });
+
+    const { error } = await call(client, "download_attachment", target);
+
+    expect(error).toBe("Message m1 not found.");
+  });
+
+  it("leaves the resource to registerChatResources on a server of the host's own", async () => {
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    registerChatTools(server, {
+      chat: chatWith(createMockAdapter("slack", withAttachments(image))),
+    });
+    const client = await connectTo(server);
+
+    expect(client.getServerCapabilities()?.resources).toBeUndefined();
+  });
+
+  it("serves the resource to a host that collects the tools with its own handles, downloading through its fetch", async () => {
+    const fetch = vi.fn(async () => new Response(PNG));
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    registerChatResources(server, {
+      bots: {
+        acme: chatWith(
+          createMockAdapter(
+            "slack",
+            withAttachments(image, {
+              type: "image",
+              url: "https://cdn.test/a",
+            }),
+          ),
+        ),
+      },
+      fetch,
+    });
+    const client = await connectTo(server);
+
+    const read = async (index: number) =>
+      (
+        await client.readResource({
+          uri: `chat://attachments/acme/slack%3AC1%3A1/m1/${index}`,
+        })
+      ).contents[0];
+
+    expect(await read(0)).toMatchObject({ blob: "iVBORw0KGgo=" });
+    expect(await read(1)).toMatchObject({
+      mimeType: "image/png",
+      blob: "iVBORw0KGgo=",
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("downloads a user's avatar and links to its own url, or returns null without one", async () => {
+    const getUser = vi.fn(async (userId: string) => ({
+      userId,
+      userName: "ana",
+      fullName: "Ana",
+      isBot: false,
+      avatarUrl: userId === "U1" ? "https://cdn.test/ana.png" : undefined,
+    }));
+    const { client } = await connect(
+      { fetch: async () => new Response(PNG) },
+      { getUser },
+    );
+
+    const found = await call(client, "get_user_avatar", {
+      userId: "U1",
+      adapter: "slack",
+    });
+    const none = await call(client, "get_user_avatar", {
+      userId: "U2",
+      adapter: "slack",
+    });
+
+    expect(found.data.avatar).toMatchObject({
+      uri: "https://cdn.test/ana.png",
+      mimeType: "image/png",
+    });
+    expect(found.content[1]).toMatchObject({ type: "image" });
+    expect(none.data).toEqual({ avatar: null });
   });
 });
 

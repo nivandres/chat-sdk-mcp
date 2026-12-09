@@ -1,8 +1,15 @@
 export {
+  type Media,
+  type MediaSettings,
+  mediaContents,
+  mediaResult,
+} from "./media";
+export {
   type BotSource,
   type ChatMcpOptions,
   type ChatMcpToolCall,
   type RegisteredChatTools,
+  registerChatResources,
   registerChatTools,
 } from "./register";
 export {

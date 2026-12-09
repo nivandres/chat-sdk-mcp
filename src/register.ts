@@ -3,7 +3,13 @@ import {
   getCatalogEntry,
   getFeatureSupport,
 } from "@chat-adapter/catalog";
-import type { McpServer, RegisteredTool } from "@modelcontextprotocol/server";
+import {
+  type CallToolResult,
+  type McpServer,
+  type RegisteredResourceTemplate,
+  type RegisteredTool,
+  ResourceTemplate,
+} from "@modelcontextprotocol/server";
 import { type Adapter, ChatError } from "chat";
 import {
   type ChatBinding,
@@ -14,12 +20,15 @@ import {
   type TanStackTool,
 } from "chat/ai/tanstack";
 import { z } from "zod";
+import { type DownloadSettings, mediaContents, mediaResult } from "./media";
 import { type Guard, guardFor } from "./scope";
 import {
   CHAT_TOOLS,
   type ChatMcpToolName,
   DISCOVERY,
+  DOWNLOAD_ATTACHMENT,
   EXTENSIONS,
+  MEDIA_TOOLS,
   OWN_TOOLS,
   RESULT_KEYS,
   type ToolSpec,
@@ -54,8 +63,16 @@ export type ChatMcpOptions = Omit<
   TanStackChatToolsOptions,
   "chat" | "overrides" | "requireApproval"
 > & {
-  /** Runs before every tool, a callback replaced through its handle included, and throws to refuse the call. */
+  /** Runs before every tool and every resource read, a callback replaced through its handle included, and throws to refuse the call. */
   authorize?: (call: ChatMcpToolCall) => MaybePromise<void>;
+  /** The largest image or text file, in bytes, that media tools return inline; a larger one comes back as a link only. 3 MiB by default, which base64 keeps under Claude's 5 MB image limit. */
+  maxInlineBytes?: number;
+  /** The largest attachment or avatar, in bytes, media tools download. 20 MiB by default. */
+  maxDownloadBytes?: number;
+  /** Also puts media's base64 `data` in `structuredContent`, for a host that keeps only that. */
+  structuredMedia?: boolean;
+  /** The `fetch` media tools download URLs with, such as one that refuses private addresses. The global `fetch` by default. */
+  fetch?: DownloadSettings["fetch"];
 } & (
     | { chat: ChatBinding; bots?: never; botDescription?: never }
     | {
@@ -73,6 +90,8 @@ export type RegisteredChatTools = Partial<
 
 /** The catalog slug of each adapter chat-sdk-mcp built itself, so its catalog features can hide what it lacks. */
 export const catalogSlugs = new WeakMap<ChatBinding, Record<string, string>>();
+
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 
 function sourceOf(bots: Record<string, ChatBinding> | BotSource): BotSource {
   if (typeof bots.list === "function" && typeof bots.load === "function") {
@@ -107,6 +126,97 @@ function supportOf(
   return support?.status === "no" ? null : support;
 }
 
+function bindingsFor(
+  chat: ChatBinding | undefined,
+  source: BotSource | undefined,
+  { scope, strictScope }: Pick<ChatMcpOptions, "scope" | "strictScope">,
+) {
+  const guards = new WeakMap<ChatBinding, Guard>();
+  return {
+    attachments: new ResourceTemplate(
+      `chat://attachments/${source ? "{bot}/" : ""}{threadId}/{messageId}/{index}`,
+      { list: undefined },
+    ),
+    guard: (bound: ChatBinding) => {
+      let check = guards.get(bound);
+      if (!check) {
+        check = guardFor(bound, scope, strictScope);
+        guards.set(bound, check);
+      }
+      return check;
+    },
+    resolve: async (bot: unknown) => {
+      const bound = chat ?? (await source?.load(String(bot)));
+      if (!bound) {
+        throw new ChatError(`Unknown bot "${bot}".`, "NOT_FOUND");
+      }
+      await bound.initialize();
+      return bound;
+    },
+  };
+}
+
+/**
+ * Registers the `chat://` resource `download_attachment` links to, so a client
+ * can load an attachment later. Each read runs `authorize` and the scope as a
+ * `download_attachment` call does, but no wrapper of the host's own around
+ * `registerTool`. `createChatMcpServer` registers it already.
+ *
+ * @example
+ * ```ts
+ * registerChatTools(server, { chat: bot });
+ * registerChatResources(server, { chat: bot });
+ * ```
+ */
+export function registerChatResources(
+  server: Pick<McpServer, "registerResource">,
+  {
+    chat,
+    bots,
+    authorize,
+    fetch,
+    maxDownloadBytes = MAX_DOWNLOAD_BYTES,
+    ...options
+  }: ChatMcpOptions,
+): RegisteredResourceTemplate {
+  const { attachments, guard, resolve } = bindingsFor(
+    chat,
+    chat ? undefined : sourceOf(bots),
+    options,
+  );
+  return server.registerResource(
+    "attachment",
+    attachments,
+    {
+      title: "Attachment",
+      description:
+        "A chat message's attachment, downloaded with the platform's credentials",
+    },
+    async (uri, variables) => {
+      const { bot, threadId, messageId, index } = Object.fromEntries(
+        Object.entries(variables).map(([name, value]) => [
+          name,
+          decodeURIComponent(String(value)),
+        ]),
+      );
+      const input = {
+        threadId: String(threadId),
+        messageId: String(messageId),
+        index: Number(index),
+      };
+      await authorize?.({ bot, tool: DOWNLOAD_ATTACHMENT.name, input });
+      const bound = await resolve(bot);
+      const media = await DOWNLOAD_ATTACHMENT.download(
+        bound,
+        input,
+        guard(bound),
+        { fetch, maxDownloadBytes },
+      );
+      return { contents: [mediaContents(uri.href, media)] };
+    },
+  );
+}
+
 /**
  * Registers Chat SDK's tools, `list_adapters` and, with several bots, `list_bots`
  * on an MCP server. Each tool also takes a `bot` when several are given.
@@ -119,15 +229,25 @@ function supportOf(
  */
 export function registerChatTools(
   server: Pick<McpServer, "registerTool">,
-  { chat, bots, botDescription, authorize, ...options }: ChatMcpOptions,
+  {
+    chat,
+    bots,
+    botDescription,
+    authorize,
+    maxInlineBytes,
+    maxDownloadBytes = MAX_DOWNLOAD_BYTES,
+    structuredMedia,
+    fetch,
+    ...options
+  }: ChatMcpOptions,
 ): RegisteredChatTools {
   const source = chat ? undefined : sourceOf(bots);
+  const { attachments, guard, resolve } = bindingsFor(chat, source, options);
   const presets = options.preset && [options.preset].flat();
   const botInput = z
     .string()
     .describe(botDescription ?? "Bot id, as list_bots names it");
   const toolsets = new WeakMap<ChatBinding, Map<string, TanStackTool>>();
-  const guards = new WeakMap<ChatBinding, Guard>();
   const tools: RegisteredChatTools = {};
   const listed = new Map<
     ToolSpec,
@@ -149,24 +269,6 @@ export function registerChatTools(
     return byName;
   };
 
-  const guard = (bound: ChatBinding) => {
-    let check = guards.get(bound);
-    if (!check) {
-      check = guardFor(bound, options.scope, options.strictScope);
-      guards.set(bound, check);
-    }
-    return check;
-  };
-
-  const resolve = async (bot: unknown) => {
-    if (chat) return chat;
-    const bound = await source?.load(String(bot));
-    if (!bound) {
-      throw new ChatError(`Unknown bot "${bot}".`, "NOT_FOUND");
-    }
-    return bound;
-  };
-
   const authorized = (tool: ChatMcpToolName, callback: Callback): Callback =>
     authorize
       ? async (args, ctx) => {
@@ -182,7 +284,11 @@ export function registerChatTools(
     spec: ToolSpec,
     description: string,
     input: z.ZodObject,
-    run: (bound: ChatBinding, input: Record<string, unknown>) => unknown,
+    run: (
+      bound: ChatBinding,
+      input: Record<string, unknown>,
+      bot: unknown,
+    ) => Promise<CallToolResult>,
   ) => {
     const name = spec.name as ChatMcpToolName;
     const tool = server.registerTool(
@@ -195,9 +301,7 @@ export function registerChatTools(
       },
       authorized(name, async (input) => {
         const { bot, ...args } = input as Record<string, unknown>;
-        const bound = await resolve(bot);
-        await bound.initialize();
-        return structured(await run(bound, args));
+        return run(await resolve(bot), args, bot);
       }),
     );
     const entry = { tool, name: name as string | null };
@@ -237,9 +341,9 @@ export function registerChatTools(
         extension ? input.extend(extension.input) : input,
         async (bound, args) => {
           const extended = await extension?.run(bound, args, guard(bound));
-          if (extended !== undefined) return extended;
+          if (extended !== undefined) return structured(extended);
           const result = await toolset(bound).get(name)?.execute(args);
-          return key ? { [key]: result } : result;
+          return structured(key ? { [key]: result } : result);
         },
       ),
     );
@@ -254,8 +358,41 @@ export function registerChatTools(
     }
     listed.set(
       own,
-      register(own, own.description, own.input, (bound, args) =>
-        own.run(bound, args as never, guard(bound)),
+      register(own, own.description, own.input, async (bound, args) =>
+        structured(await own.run(bound, args as never, guard(bound))),
+      ),
+    );
+  }
+
+  for (const media of MEDIA_TOOLS) {
+    listed.set(
+      media,
+      register(
+        media,
+        media.description,
+        media.input,
+        async (bound, args, bot) => {
+          const found = await media.download(
+            bound,
+            args as never,
+            guard(bound),
+            { fetch, maxDownloadBytes },
+          );
+          if (!found) return structured({ [media.key]: null });
+          const uri =
+            "url" in found
+              ? found.url
+              : attachments.uriTemplate.expand({
+                  bot: String(bot),
+                  threadId: String(args.threadId),
+                  messageId: String(args.messageId),
+                  index: String(args.index),
+                });
+          return mediaResult(media.key, uri, found, {
+            maxInlineBytes,
+            structuredMedia,
+          });
+        },
       ),
     );
   }
@@ -264,9 +401,9 @@ export function registerChatTools(
     { name: "list_adapters", title: "List adapters", annotations: DISCOVERY },
     "List the chat adapters this server reaches, each with the tools that work on it and, under partial, what limits a tool there, such as history read from a cache. Thread and channel ids start with the adapter name.",
     z.object({}),
-    (bound) => {
+    async (bound) => {
       const slugs = catalogSlugs.get(bound) ?? {};
-      return {
+      return structured({
         adapters: Object.keys(bound.webhooks).map((name) => {
           const adapter = bound.getAdapter(name as never) as Adapter;
           const available = [...listed].flatMap(
@@ -291,7 +428,7 @@ export function registerChatTools(
             ),
           };
         }),
-      };
+      });
     },
   );
 

@@ -14,6 +14,13 @@ import type {
   ChatToolPreset,
 } from "chat/ai/tanstack";
 import { z } from "zod";
+import {
+  type DownloadSettings,
+  download,
+  type Media,
+  mimeTypeOf,
+  tooLarge,
+} from "./media";
 import type { Guard } from "./scope";
 
 export const DISCOVERY: ToolAnnotations = {
@@ -62,6 +69,21 @@ export interface OwnTool extends ToolSpec {
   run(chat: ChatBinding, input: never, guard: Guard): Promise<unknown>;
 }
 
+/** A read-only tool chat-sdk-mcp defines itself, in every preset, that returns media, inline when small enough and always as a resource link. */
+export interface MediaTool extends ToolSpec {
+  description: string;
+  input: z.ZodObject;
+  /** The key its details come under in the result. */
+  key: string;
+  /** Downloads the media; one with a public `url` links to it, any other to the `chat://` resource `registerChatResources` serves. */
+  download(
+    chat: ChatBinding,
+    input: never,
+    guard: Guard,
+    settings: DownloadSettings,
+  ): Promise<(Media & { url?: string }) | null>;
+}
+
 type PostableInput = string | { markdown: string } | { raw: string };
 
 function toPostable(input: PostableInput) {
@@ -90,6 +112,18 @@ function unsupported(adapter: Adapter, tool: string): never {
     `${adapter.name} does not support ${tool}. Call list_adapters for the tools each adapter supports.`,
     tool,
   );
+}
+
+async function findUser(
+  chat: ChatBinding,
+  userId: string,
+  adapter: string | undefined,
+  tool: string,
+) {
+  if (adapter === undefined) return chat.getUser(userId);
+  const target = adapterNamed(chat, adapter);
+  if (!target.getUser) unsupported(target, tool);
+  return target.getUser(userId);
 }
 
 function projectUser(user: UserInfo) {
@@ -260,9 +294,7 @@ export const EXTENSIONS: Partial<Record<ChatToolName, Extension>> = {
     input: { adapter: ADAPTER_INPUT },
     async run(chat, { userId, adapter }) {
       if (typeof adapter !== "string") return undefined;
-      const target = adapterNamed(chat, adapter);
-      if (!target.getUser) unsupported(target, "get_user");
-      const user = await target.getUser(userId as string);
+      const user = await findUser(chat, userId as string, adapter, "get_user");
       return { user: user && projectUser(user) };
     },
   },
@@ -448,9 +480,109 @@ export const OWN_TOOLS = [
   },
 ] as const satisfies readonly OwnTool[];
 
+const ATTACHMENT_INPUT = MESSAGE_INPUT.extend({
+  index: z
+    .number()
+    .int()
+    .min(0)
+    .describe("Position of the attachment in the message's attachments"),
+});
+
+export const DOWNLOAD_ATTACHMENT = {
+  name: "download_attachment",
+  title: "Download attachment",
+  description:
+    "Download a message's attachment with the platform's credentials. Returns its details with a resource link to load it, and an image or text file inline when it is small enough.",
+  annotations: READ_ONLY,
+  method: "fetchMessage",
+  feature: "fetchSingleMessage",
+  input: ATTACHMENT_INPUT,
+  key: "attachment",
+  async download(
+    chat: ChatBinding,
+    { threadId, messageId, index }: z.infer<typeof ATTACHMENT_INPUT>,
+    guard,
+    settings,
+  ) {
+    guard(threadId);
+    const adapter = adapterOf(chat, threadId);
+    if (!adapter.fetchMessage) unsupported(adapter, "download_attachment");
+    const message = await adapter.fetchMessage(threadId, messageId);
+    if (!message) {
+      throw new ChatError(`Message ${messageId} not found.`, "NOT_FOUND");
+    }
+    const attachment = message.attachments[index];
+    if (!attachment) {
+      throw new ChatError(
+        `Message ${messageId} has no attachment ${index}.`,
+        "NOT_FOUND",
+      );
+    }
+    const name = attachment.name ?? `Attachment ${index}`;
+    const { maxDownloadBytes } = settings;
+    if ((attachment.size ?? 0) > maxDownloadBytes) {
+      throw tooLarge(name, maxDownloadBytes);
+    }
+    const { data, mimeType } = attachment.fetchData
+      ? {
+          data: new Uint8Array(await attachment.fetchData()),
+          mimeType: undefined,
+        }
+      : attachment.url
+        ? await download(attachment.url, settings)
+        : unsupported(adapter, "download_attachment");
+    if (data.byteLength > maxDownloadBytes) {
+      throw tooLarge(name, maxDownloadBytes);
+    }
+    return {
+      type: attachment.type,
+      name: attachment.name,
+      mimeType: mimeTypeOf(data, attachment.mimeType, mimeType),
+      data,
+    };
+  },
+} as const satisfies MediaTool;
+
+export const MEDIA_TOOLS = [
+  DOWNLOAD_ATTACHMENT,
+  {
+    name: "get_user_avatar",
+    title: "Get user avatar",
+    description:
+      "Download a user's profile picture. Returns its details with a link to it, and the image inline when it is small enough, or null when the user has none.",
+    annotations: READ_ONLY,
+    method: "getUser",
+    feature: "userLookup",
+    input: z.object({
+      userId: z.string().describe("Platform-specific user id"),
+      adapter: ADAPTER_INPUT,
+    }),
+    key: "avatar",
+    async download(
+      chat: ChatBinding,
+      { userId, adapter }: { userId: string; adapter?: string },
+      _guard,
+      settings,
+    ) {
+      const url = (await findUser(chat, userId, adapter, "get_user_avatar"))
+        ?.avatarUrl;
+      if (!url) return null;
+      const { data, mimeType } = await download(url, settings);
+      return {
+        type: "image" as const,
+        name: userId,
+        mimeType: mimeTypeOf(data, mimeType),
+        data,
+        url,
+      };
+    },
+  },
+] as const satisfies readonly MediaTool[];
+
 /** The name of every tool chat-sdk-mcp registers. */
 export type ChatMcpToolName =
   | (typeof CHAT_TOOLS)[keyof typeof CHAT_TOOLS]["name"]
   | (typeof OWN_TOOLS)[number]["name"]
+  | (typeof MEDIA_TOOLS)[number]["name"]
   | "list_adapters"
   | "list_bots";

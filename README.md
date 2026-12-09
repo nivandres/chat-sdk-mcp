@@ -61,11 +61,11 @@ tools.fetch_messages?.update({ description: "Read a support conversation." });
 
 It returns the SDK handle of each tool, so you can rename, describe, wrap, disable or remove any of them. A handle's `inputSchema` is the tool's zod object: extend it in `update({ paramsSchema })` to keep chat-sdk-mcp's field descriptions.
 
-`registerChatTools` takes anything with a `registerTool(name, config, callback)`, such as a tool catalog of your own. What that returns becomes the handle, so return `{}` when you have none.
+`registerChatTools` takes anything with a `registerTool(name, config, callback)`, such as a tool catalog of your own. What that returns becomes the handle, so return `{}` when you have none. To serve the `chat://` links `download_attachment` returns, also call `registerChatResources(server, options)`; `createChatMcpServer` does.
 
 ### Authorizing calls
 
-`authorize` runs before every tool and before the bot loads, and throws to refuse the call. It also guards a callback you put in through a handle:
+`authorize` runs before every tool and before the bot loads, and throws to refuse the call. It also guards a callback you put in through a handle, and every read of an attachment link through `registerChatResources`, as a call to `download_attachment`:
 
 ```typescript
 registerChatTools(server, {
@@ -99,7 +99,7 @@ A host that names its bots another way, such as with a `list_channels` tool of i
 
 ### Serverless
 
-`createChatMcpHandler` serves the tools over Streamable HTTP, statelessly, from any `fetch` runtime: Vercel Functions, Next.js route handlers, Hono, Bun or Workers.
+`createChatMcpHandler` serves the tools over Streamable HTTP, statelessly, from any `fetch` runtime: Vercel Functions, Next.js route handlers, Hono, Bun or Workers with `nodejs_compat`, for the media tools' `Buffer`.
 
 ```typescript title="app/api/mcp/route.ts"
 import { createChatMcpHandler } from "chat-sdk-mcp";
@@ -137,15 +137,19 @@ export { handler as GET, handler as POST };
 
 `createChatMcpServer`, `registerChatTools` and `createChatMcpHandler` take the same options:
 
-| Option           | Default    | Description                                                                                                                     |
-| ---------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `chat`           | –          | The `Chat` instance whose adapters the tools reach                                                                              |
-| `bots`           | –          | Several `Chat` instances by id, or a `BotSource`, in place of `chat`. Every tool then takes a `bot`, and `list_bots` names them |
-| `botDescription` | –          | How the `bot` input is described to agents, when your bots are, say, channels                                                   |
-| `preset`         | every tool | Chat SDK's `reader`, `messenger` or `moderator`, or several                                                                     |
-| `scope`          | –          | Confine the tools to one thread or channel id, as in Chat SDK                                                                   |
-| `strictScope`    | `false`    | Confine a thread scope to that thread alone                                                                                     |
-| `authorize`      | –          | Runs before every tool, and throws to refuse the call                                                                           |
+| Option             | Default        | Description                                                                                                                              |
+| ------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `chat`             | –              | The `Chat` instance whose adapters the tools reach                                                                                       |
+| `bots`             | –              | Several `Chat` instances by id, or a `BotSource`, in place of `chat`. Every tool then takes a `bot`, and `list_bots` names them          |
+| `botDescription`   | –              | How the `bot` input is described to agents, when your bots are, say, channels                                                            |
+| `preset`           | every tool     | Chat SDK's `reader`, `messenger` or `moderator`, or several                                                                              |
+| `scope`            | –              | Confine the tools to one thread or channel id, as in Chat SDK                                                                            |
+| `strictScope`      | `false`        | Confine a thread scope to that thread alone                                                                                              |
+| `authorize`        | –              | Runs before every tool and every resource read, and throws to refuse the call                                                            |
+| `maxInlineBytes`   | 3 MiB          | The largest image or text file the media tools return inline, which base64 keeps under Claude's 5 MB image limit; `0` returns links only |
+| `maxDownloadBytes` | 20 MiB         | The largest attachment or avatar the media tools download                                                                                |
+| `fetch`            | global `fetch` | What the media tools download URLs with, such as one that refuses private addresses                                                      |
+| `structuredMedia`  | `false`        | Also put the media's base64 `data` in `structuredContent`, for a host that keeps only that                                               |
 
 ### Without code
 
@@ -182,16 +186,18 @@ const server = createChatMcpServer(await loadConfig("./chat-sdk-mcp.json"));
 
 ## Environment variables
 
-| Variable              | Default        | Description                                                                      |
-| --------------------- | -------------- | -------------------------------------------------------------------------------- |
-| `CHAT_MCP_ADAPTERS`   | –              | Catalog slugs of the adapters to build, comma-separated                          |
-| `CHAT_MCP_STATE`      | `memory`       | Catalog slug of the state adapter, with `CHAT_MCP_ADAPTERS`                      |
-| `CHAT_MCP_CONFIG`     | –              | JSON file, inline JSON, or a module exporting your bot                           |
-| `BOT_USERNAME`        | `chat-sdk-mcp` | The bot's `userName` when the config sets none                                   |
-| `CHAT_MCP_PRESET`     | every tool     | `reader`, `messenger` or `moderator`, comma-separated                            |
-| `CHAT_MCP_HOST`       | `127.0.0.1`    | `chat-sdk-mcp http`: the address to listen on                                    |
-| `CHAT_MCP_PORT`       | `3000`         | `chat-sdk-mcp http`: the port; the endpoint is `/mcp`                            |
-| `CHAT_MCP_AUTH_TOKEN` | –              | `chat-sdk-mcp http`: the bearer token, required off this machine, 16+ characters |
+| Variable                      | Default        | Description                                                                      |
+| ----------------------------- | -------------- | -------------------------------------------------------------------------------- |
+| `CHAT_MCP_ADAPTERS`           | –              | Catalog slugs of the adapters to build, comma-separated                          |
+| `CHAT_MCP_STATE`              | `memory`       | Catalog slug of the state adapter, with `CHAT_MCP_ADAPTERS`                      |
+| `CHAT_MCP_CONFIG`             | –              | JSON file, inline JSON, or a module exporting your bot                           |
+| `BOT_USERNAME`                | `chat-sdk-mcp` | The bot's `userName` when the config sets none                                   |
+| `CHAT_MCP_PRESET`             | every tool     | `reader`, `messenger` or `moderator`, comma-separated                            |
+| `CHAT_MCP_HOST`               | `127.0.0.1`    | `chat-sdk-mcp http`: the address to listen on                                    |
+| `CHAT_MCP_PORT`               | `3000`         | `chat-sdk-mcp http`: the port; the endpoint is `/mcp`                            |
+| `CHAT_MCP_AUTH_TOKEN`         | –              | `chat-sdk-mcp http`: the bearer token, required off this machine, 16+ characters |
+| `CHAT_MCP_MAX_INLINE_BYTES`   | 3 MiB          | `maxInlineBytes`                                                                 |
+| `CHAT_MCP_MAX_DOWNLOAD_BYTES` | 20 MiB         | `maxDownloadBytes`                                                               |
 
 `chat-sdk-mcp` serves stdio, and `chat-sdk-mcp http` serves Streamable HTTP.
 
@@ -213,6 +219,8 @@ Most tools are Chat SDK's own, from `chat/ai`, with the same inputs and behavior
 | `get_thread_participants`    | The people in a thread, bots left out                                 | read-only   |
 | `get_channel_info`           | A channel's name, member count and visibility                         | read-only   |
 | `get_user`                   | A user's profile, `null` when unknown                                 | read-only   |
+| `download_attachment`        | A message's attachment, by its position                               | read-only   |
+| `get_user_avatar`            | A user's profile picture, `null` when none                            | read-only   |
 | `post_message`               | Post in a thread, or reply to a message in it with `replyToMessageId` |             |
 | `post_channel_message`       | Post at the top of a channel                                          |             |
 | `send_direct_message`        | DM a user                                                             |             |
@@ -224,13 +232,22 @@ Most tools are Chat SDK's own, from `chat/ai`, with the same inputs and behavior
 | `delete_message`             | Delete a message                                                      | destructive |
 | `remove_reaction`            | Remove a reaction                                                     | destructive |
 
-`get_user`, `send_direct_message` and `open_dm` take an `adapter` when Chat SDK cannot tell it from the user id, as with WhatsApp numbers. Chat SDK's thread subscriptions are left out, since they change how a live bot answers.
+`get_user`, `get_user_avatar`, `send_direct_message` and `open_dm` take an `adapter` when Chat SDK cannot tell it from the user id, as with WhatsApp numbers. Chat SDK's thread subscriptions are left out, since they change how a live bot answers.
 
 `list_adapters` lists, for each adapter, the tools it implements, and for adapters built from the catalog also leaves out what the catalog says it lacks. Under `partial` it names, by the catalog's words, what limits a tool there, such as `{ "fetch_messages": "Cached" }` on Telegram. A tool removed or disabled through its handle is left out too, and a renamed one is listed by its new name. A tool an adapter cannot do fails with a message that says so.
 
+### Media
+
+`download_attachment` downloads with the adapter's own credentials, such as Slack's private files, or from the attachment's public `url` when the adapter gives no download. `get_user_avatar` downloads the profile picture's public URL. A URL is downloaded with `fetch`, so pass one that refuses private addresses where the server can reach them; an adapter's own download goes through its client, and the CLI downloads with the global `fetch`. Media over `maxDownloadBytes` is refused. Both return the media's `uri`, `name`, `type`, `mimeType` and `size`, and:
+
+- an image whose bytes are PNG, JPEG, GIF or WebP as an `image` block, or a text file as an embedded `resource`, when it is no larger than `maxInlineBytes`, so the model sees it;
+- a `resource_link` to it, always: the avatar's own URL, or `chat://attachments/{threadId}/{messageId}/{index}` (`chat://attachments/{bot}/…` with several bots), which `registerChatResources` serves on `resources/read`, running `authorize` and the scope as a `download_attachment` call does.
+
+A host that keeps its own media replaces either tool's callback with `update({ callback })` and returns `mediaResult(key, uri, media, settings)`, the result these tools give, and serves its links with `mediaContents(uri, media)`.
+
 ## Results and errors
 
-A result is the tool's output as `structuredContent` and the same JSON as text. A result that can be null comes under its key, such as `{ "user": null }`. An error, from Chat SDK, the platform or chat-sdk-mcp, is a tool error carrying its message, such as `Rate limited by slack, retry after 30s`. Nothing wraps either, so a host that wants its own envelope can wrap the tools with their handles. chat-sdk-mcp's own errors are Chat SDK's, with a `code`: `NotImplementedError` for a tool an adapter cannot do, and a `ChatError` with `NOT_FOUND` for an unknown bot or adapter.
+A result is the tool's output as `structuredContent` and the same JSON as text. A result that can be null comes under its key, such as `{ "user": null }`. An error, from Chat SDK, the platform or chat-sdk-mcp, is a tool error carrying its message, such as `Rate limited by slack, retry after 30s`. Nothing wraps either, so a host that wants its own envelope can wrap the tools with their handles. chat-sdk-mcp's own errors are Chat SDK's, with a `code`: `NotImplementedError` for a tool an adapter cannot do, a `ChatError` with `NOT_FOUND` for an unknown bot or adapter, or a missing message or attachment, and with `DOWNLOAD_FAILED` for media too large or not downloaded, naming only the URL's host.
 
 ## Limits
 
